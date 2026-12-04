@@ -37,3 +37,7 @@ Readiness reflects supplied results and declared criteria. ProofBench does not r
 ## Next development areas
 
 A form-based criterion editor, saved release history, result import mappings, unit-aware measurements and richer acceptance expressions are potential extensions. They are not implemented in this prototype.
+
+## License
+
+MIT. See `LICENSE`.
