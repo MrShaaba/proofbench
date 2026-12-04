@@ -1,10 +1,8 @@
-# Validation — 3 December 2026
+# Release acceptance validation — 4 December 2026
 
-- Nine Node unit tests passed: matching contract, artifact tampering, stale/missing evidence, revision mismatch, failure precedence, duplicate/future evidence and revision diff.
-- Local HTTP API returned the expected pass result for the fixture.
-- Headless Chrome rendered the desktop interface, switched tampered content to FAIL and missing evidence to UNKNOWN, and rendered at 390 px without horizontal page overflow. No browser page exceptions were observed.
-- Desktop screenshot was visually inspected; mobile screenshot captured. Screenshots are local-only under `.artifacts/`.
+- All 14 Node tests pass: required/optional semantics, numeric and boolean boundaries, missing/expired/prior-version results, newest-result selection, conflicting same-time readings, future results, expiry boundaries, duplicate IDs, invalid types/operators, timezone/calendar validation and changed/removed criteria.
+- HTTP tests exercise all five example scenarios, readiness comparisons, malformed plans, unsupported scenarios and page serving.
+- Local Chrome checks passed for all five scenarios; editing a threshold changed readiness and appeared in the comparison. Editing or submitting invalid JSON cleared the previous decision and disabled export. Exported plans could be imported and reevaluated.
+- Desktop and 390-pixel mobile screenshots were captured; the mobile view was inspected. No horizontal page overflow, page exceptions or external browser requests were observed.
 
-The tests do not establish evidence producer authenticity or correctness of claimed test execution. Live services and other operating systems were not tested. No code from imports is executed.
-
-Timezone-less and invalid calendar timestamps are rejected; explicit offset equivalence and uppercase hexadecimal digest normalization are covered.
+Tests use invented release plans and supplied results. No actual release, test runner, deployment integration or target Linux environment was exercised. The application has no persistent release history; users must export plans to retain them. Browser-check files and screenshots remain local under `.artifacts/`.

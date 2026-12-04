@@ -1,14 +1,39 @@
 # ProofBench
 
-A local visual acceptance workbench for a delivery artifact, declarative contract and supplied test evidence. JavaScript / Node.js 22 standard library; no dependencies, AI, hosted services or internet runtime.
+An offline release-acceptance workbench. Define the criteria a release must meet, enter test outcomes and measurements, and inspect a reproducible **ready**, **blocked** or **incomplete** decision with a reason for every criterion.
+
+Built with JavaScript and Node.js 22 standard libraries. No package installation, model runtime, external account or network service is needed.
 
 ```sh
 npm test
 npm start
 ```
 
-Open http://localhost:4332. Load matching, stale, changed-artifact and missing-check examples; edit the JSON bundle; evaluate; inspect each explanation and the previous evaluation diff. Import/export JSON is bounded to 1 MB.
+Open http://localhost:4332. Try the five release scenarios, edit the JSON plan, evaluate changes, and import or export a plan. Examples are fictional. The browser keeps the previous successful evaluation for comparison; it does not persist plans after a reload. Save your plan with Export.
 
-The engine checks SHA-256 content binding, exact revision, required check presence, age at an explicit `asOf` timestamp and reported status. Fail dominates unknown; missing/stale/future evidence is unknown. Duplicate evidence IDs reject the bundle. Unrequired evidence is reported separately by the API. Timestamps must be valid ISO 8601 calendar dates with seconds and explicit `Z` or `±HH:MM` timezone offsets; timezone-less values are rejected. Hexadecimal digest case is normalized for comparison. Evaluation does not run uploaded code or authenticate test producers. A pass means the supplied contract matches the supplied evidence, not that the artifact is safe or independently tested.
+## Acceptance criteria
 
-All examples are generated synthetic records. This prototype has not been validated for production use. Practical next development areas include richer declarative acceptance predicates, signed producer identity, large-bundle indexing and explicit supersession semantics. Concurrent multi-user persistence is not implemented.
+A plan uses `schema: "release-acceptance-v1"`, a `release` with ID/name/version, an explicit `asOf` timestamp, a `criteria` list and recorded `results`.
+
+Each criterion has a unique ID, title, required/optional flag, maximum result age and either:
+
+- A boolean target: for example, core workflows complete or release notes reviewed.
+- A numeric target and operator (`lte`, `gte` or `eq`): for example, response time at most 250 ms or replay completion rate at least 99%.
+
+A result names its criterion, release ID and version, observation timestamp and measured value. Numeric units are declared on the criterion; callers must supply values in that unit. No unit conversion or tolerance is inferred. Numeric equality uses JavaScript number equality.
+
+## Decision rules
+
+1. Select results for the exact release ID and version, observed at or before `asOf`.
+2. Use the most recent observation for each criterion. Later results supersede earlier ones. Conflicting values at the same latest timestamp leave the criterion unknown.
+3. Missing, future-only or expired results remain unknown. Maximum age is inclusive. Do not fall back to an older reading when the newest reading conflicts or expires.
+4. Any failed required criterion blocks the release. Otherwise, any unknown required criterion makes it incomplete. All required criteria passing makes it ready. Optional criteria are advisory and remain visible.
+5. Compare the previous evaluation with the current one, including changed thresholds, removed criteria and release/version changes. Results unused by the current decision are listed separately.
+
+At least one criterion must be required. Input is limited to 100 criteria, 1,000 results and 1 MB. Duplicate criterion/result IDs, wrong value types and invalid timestamps reject the plan. Dates require an explicit timezone. Plans from the earlier model are incompatible; use a current example as the starting format.
+
+Readiness reflects supplied results and declared criteria. ProofBench does not run tests, inspect application code, deploy releases or establish production suitability.
+
+## Next development areas
+
+A form-based criterion editor, saved release history, result import mappings, unit-aware measurements and richer acceptance expressions are potential extensions. They are not implemented in this prototype.

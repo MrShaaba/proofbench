@@ -1,6 +1,4 @@
-import {createHash} from 'node:crypto';
-export const hash = text => createHash('sha256').update(text).digest('hex');
-const string=(x,n,max=100)=>{if(typeof x!=='string'||!x.length||x.length>max)throw Error(`Invalid ${n}`);return x};
+const string=(x,n,max=100)=>{if(typeof x!=='string'||!x.trim()||x.length>max)throw Error(`Invalid ${n}`);return x};
 function timestamp(value){
  if(typeof value!=='string')throw Error('Timestamp must use ISO 8601 with an explicit timezone');
  const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
@@ -10,26 +8,68 @@ function timestamp(value){
  if(m[7]!=='Z'&&(Number(m[7].slice(1,3))>23||Number(m[7].slice(4,6))>59))throw Error('Invalid timezone offset');
  const parsed=Date.parse(value);if(!Number.isFinite(parsed))throw Error('Invalid timestamp');return parsed;
 }
-export function evaluate(b){
- if(!b||typeof b!=='object'||!b.artifact||!b.spec||!Array.isArray(b.evidence))throw Error('Expected artifact, spec and evidence');
- const {artifact:a,spec:s,evidence:ev}=b;string(a.name,'artifact name');string(a.revision,'revision');string(a.content,'content',500000);
- string(s.revision,'spec revision');if(!Array.isArray(s.requiredChecks)||!s.requiredChecks.length||s.requiredChecks.length>100||new Set(s.requiredChecks).size!==s.requiredChecks.length)throw Error('Required checks must be unique (1–100)');
- s.requiredChecks.forEach(x=>string(x,'check'));
- if(!Number.isFinite(s.maxAgeHours)||s.maxAgeHours<0||s.maxAgeHours>87600)throw Error('Invalid evidence age limit');
- const now=timestamp(b.asOf);if(ev.length>1000)throw Error('Too many evidence records');
- const ids=new Set;for(const e of ev){string(e.id,'evidence id');if(ids.has(e.id))throw Error('Duplicate evidence ID');ids.add(e.id);string(e.check,'check');string(e.revision,'evidence revision');if(!['pass','fail'].includes(e.status)||!/^[a-f0-9]{64}$/i.test(e.artifactHash)||!Number.isFinite(timestamp(e.observedAt)))throw Error('Invalid evidence fields');}
- const digest=hash(a.content),checks=s.requiredChecks.map(check=>{
- const candidates=ev.filter(e=>e.check===check);let state='pass',reasons=[];
- if(!candidates.length)return{check,state:'unknown',reasons:['No evidence supplied'],evidence:[]};
- for(const e of candidates){if(e.artifactHash.toLowerCase()!==digest){state='fail';reasons.push(`${e.id}: artifact digest mismatch`)}if(e.revision!==a.revision){state='fail';reasons.push(`${e.id}: revision mismatch`)}if(e.status==='fail'){state='fail';reasons.push(`${e.id}: reported failure`)}const age=(now-timestamp(e.observedAt))/3600000;if(age<0||age>s.maxAgeHours){if(state!=='fail')state='unknown';reasons.push(`${e.id}: ${age<0?'future timestamp':'stale evidence'}`)}}
- return{check,state,reasons:reasons.length?reasons:['Digest, revision, age and reported status match'],evidence:candidates.map(e=>e.id)};
+const compare={lte:(a,b)=>a<=b,gte:(a,b)=>a>=b,eq:(a,b)=>a===b};
+export function evaluate(bundle){
+ if(!bundle||bundle.schema!=='release-acceptance-v1'||!bundle.release||!Array.isArray(bundle.criteria)||!Array.isArray(bundle.results))throw Error('Expected release-acceptance-v1 with release, criteria and results');
+ const {release,criteria,results}=bundle;string(release.id,'release id');string(release.name,'release name');string(release.version,'release version');
+ const now=timestamp(bundle.asOf);
+ if(!criteria.length||criteria.length>100)throw Error('Supply 1–100 criteria');
+ const ids=new Set();
+ for(const c of criteria){
+  string(c.id,'criterion id');string(c.title,'criterion title',200);
+  if(ids.has(c.id))throw Error('Duplicate criterion ID');ids.add(c.id);
+  if(typeof c.required!=='boolean'||!['boolean','number'].includes(c.kind))throw Error('Invalid criterion kind or required flag');
+  if(!Number.isFinite(c.maxAgeHours)||c.maxAgeHours<0||c.maxAgeHours>87600)throw Error('Invalid result age limit');
+  if(c.kind==='number'&&(!Object.hasOwn(compare,c.operator)||!Number.isFinite(c.target)))throw Error('Invalid numeric criterion');
+  if(c.kind==='boolean'&&typeof c.target!=='boolean')throw Error('Boolean criterion needs a boolean target');
+  if(c.unit!==undefined&&typeof c.unit!=='string')throw Error('Invalid criterion unit');
+ }
+ if(!criteria.some(c=>c.required))throw Error('At least one criterion must be required');
+ if(results.length>1000)throw Error('Too many results');
+ const resultIds=new Set();
+ for(const r of results){
+  string(r.id,'result id');string(r.criterionId,'result criterion');string(r.releaseId,'result release');string(r.version,'result version');timestamp(r.observedAt);
+  if(resultIds.has(r.id))throw Error('Duplicate result ID');resultIds.add(r.id);
+  if(typeof r.value!=='boolean'&&!Number.isFinite(r.value))throw Error('Result value must be boolean or finite number');
+  const c=criteria.find(c=>c.id===r.criterionId);
+  if(c&&typeof r.value!==(c.kind==='boolean'?'boolean':'number'))throw Error('Result type does not match criterion');
+ }
+ const selected=new Set();
+ const checks=criteria.map(c=>{
+  const base={id:c.id,title:c.title,required:c.required,expectation:c.kind==='boolean'?String(c.target):`${({lte:'at most',gte:'at least',eq:'exactly'})[c.operator]} ${c.target}${c.unit?' '+c.unit:''}`};
+  const matching=results.filter(r=>r.criterionId===c.id&&r.releaseId===release.id&&r.version===release.version);
+  const available=matching.filter(r=>timestamp(r.observedAt)<=now).sort((a,b)=>timestamp(b.observedAt)-timestamp(a.observedAt)||a.id.localeCompare(b.id));
+  const unknown=reason=>({...base,state:'unknown',reason,selectedResults:[],value:null});
+  if(!available.length)return unknown(matching.length?'Only future results exist at the evaluation time':'No result for this release and version');
+  const latest=available[0],ties=available.filter(r=>timestamp(r.observedAt)===timestamp(latest.observedAt));
+  if(ties.some(r=>r.value!==latest.value))return unknown('Conflicting results at the latest observation time');
+  if((now-timestamp(latest.observedAt))/3600000>c.maxAgeHours)return unknown('Latest result is older than the criterion age limit');
+  ties.forEach(r=>selected.add(r.id));
+  const passed=c.kind==='boolean'?latest.value===c.target:compare[c.operator](latest.value,c.target);
+  return {...base,state:passed?'pass':'fail',reason:passed?'Latest applicable result meets the criterion':'Latest applicable result does not meet the criterion',value:latest.value,selectedResults:ties.map(r=>r.id)};
  });
- const revisionMatch=s.revision===a.revision;let state=!revisionMatch||checks.some(x=>x.state==='fail')?'fail':checks.some(x=>x.state==='unknown')?'unknown':'pass';
- return{state,digest,revisionMatch,asOf:b.asOf,checks,ignoredEvidence:ev.filter(e=>!s.requiredChecks.includes(e.check)).map(e=>e.id),notice:'Evidence is supplied, not independently executed or authenticated. Passing means this acceptance contract is satisfied.'};
+ const required=checks.filter(c=>c.required),state=required.some(c=>c.state==='fail')?'blocked':required.some(c=>c.state==='unknown')?'incomplete':'ready';
+ return {state,release,asOf:bundle.asOf,checks,summary:{required:required.length,passed:required.filter(c=>c.state==='pass').length,failed:required.filter(c=>c.state==='fail').length,unknown:required.filter(c=>c.state==='unknown').length},unusedResults:results.filter(r=>!selected.has(r.id)).map(r=>r.id),notice:'Readiness evaluates supplied results against declared criteria. It does not run tests or deploy a release. Optional criteria are advisory.'};
 }
-export function diff(old,current){const a=evaluate(old),b=evaluate(current);return{artifactChanged:a.digest!==b.digest,revisionChanged:old.artifact.revision!==current.artifact.revision,checks:[...new Set([...a.checks,...b.checks].map(x=>x.check))].map(check=>({check,before:a.checks.find(x=>x.check===check)?.state??'absent',after:b.checks.find(x=>x.check===check)?.state??'absent'}))}}
+export function diff(previous,current){
+ const a=evaluate(previous),b=evaluate(current);
+ return {releaseChanged:previous.release.id!==current.release.id||previous.release.version!==current.release.version,decisionBefore:a.state,decisionAfter:b.state,checks:[...new Set([...a.checks,...b.checks].map(c=>c.id))].map(id=>({id,before:a.checks.find(c=>c.id===id)?.state??'absent',after:b.checks.find(c=>c.id===id)?.state??'absent',criterionChanged:JSON.stringify(previous.criteria.find(c=>c.id===id))!==JSON.stringify(current.criteria.find(c=>c.id===id))}))};
+}
 export function fixture(mode='baseline'){
- const artifact={name:'dispatch-rules.json',revision:'r17',content:JSON.stringify({dispatch:'priority-first',retryLimit:3,region:'lab-north'},null,2)};
- const b={asOf:'2026-12-03T12:00:00Z',artifact,spec:{revision:'r17',requiredChecks:['schema','routing-invariants','retry-limit','replay-consistency'],maxAgeHours:24},evidence:['schema','routing-invariants','retry-limit','replay-consistency'].map((check,i)=>({id:`E-${i+1}`,check,status:'pass',artifactHash:hash(artifact.content),revision:'r17',observedAt:'2026-12-03T10:00:00Z'}))};
- if(mode==='stale')b.evidence[1].observedAt='2026-11-01T10:00:00Z';if(mode==='tampered')b.artifact.content=b.artifact.content.replace('priority-first','random');if(mode==='missing')b.evidence.pop();return b;
+ if(!['baseline','blocked','missing','stale','previous-release'].includes(mode))throw Error('Unknown release scenario');
+ const release={id:'dispatch-app',name:'Dispatch application',version:'2.4.0'};
+ const criteria=[
+  {id:'smoke',title:'Core workflows complete',required:true,kind:'boolean',target:true,maxAgeHours:24},
+  {id:'latency',title:'95th percentile response time',required:true,kind:'number',operator:'lte',target:250,unit:'ms',maxAgeHours:24},
+  {id:'completion',title:'Replay completion rate',required:true,kind:'number',operator:'gte',target:99,unit:'%',maxAgeHours:24},
+  {id:'notes',title:'Release notes reviewed',required:true,kind:'boolean',target:true,maxAgeHours:168},
+  {id:'walkthrough',title:'Optional walkthrough recorded',required:false,kind:'boolean',target:true,maxAgeHours:168}
+ ];
+ const values=[true,190,99.8,true];
+ const results=criteria.slice(0,4).map((c,i)=>({id:`R-${i+1}`,criterionId:c.id,releaseId:release.id,version:release.version,value:values[i],observedAt:'2026-12-04T10:00:00Z'}));
+ if(mode==='blocked')results[1].value=310;
+ if(mode==='missing')results.splice(0,1);
+ if(mode==='stale')results[1].observedAt='2026-12-01T10:00:00Z';
+ if(mode==='previous-release')results.forEach(r=>r.version='2.3.0');
+ return {schema:'release-acceptance-v1',release,asOf:'2026-12-04T12:00:00Z',criteria,results};
 }
